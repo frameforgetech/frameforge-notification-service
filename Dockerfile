@@ -1,24 +1,23 @@
 # Build stage
 FROM node:20-alpine AS builder
 
-WORKDIR /app
+WORKDIR /build
 
-# Copy shared contracts first
-COPY frameforge-shared-contracts/package*.json ./shared-contracts/
-COPY frameforge-shared-contracts/tsconfig.json ./shared-contracts/
-COPY frameforge-shared-contracts/src ./shared-contracts/src/
+# Copy and build shared contracts first
+COPY frameforge-shared-contracts/package*.json ./frameforge-shared-contracts/
+COPY frameforge-shared-contracts/tsconfig.json ./frameforge-shared-contracts/
+COPY frameforge-shared-contracts/src ./frameforge-shared-contracts/src/
 
-# Build shared contracts
-WORKDIR /app/shared-contracts
+WORKDIR /build/frameforge-shared-contracts
 RUN npm ci && npm run build
 
 # Copy notification-service files
-WORKDIR /app/notification-service
+WORKDIR /build/frameforge-notification-service
 COPY frameforge-notification-service/package*.json ./
+COPY frameforge-notification-service/tsconfig.json ./
 RUN npm ci
 
 COPY frameforge-notification-service/src ./src/
-COPY frameforge-notification-service/tsconfig.json ./
 RUN npm run build
 
 # Production stage
@@ -26,18 +25,19 @@ FROM node:20-alpine
 
 RUN apk add --no-cache tini
 
-# Set up shared contracts directory
-WORKDIR /app/shared-contracts
-COPY --from=builder /app/shared-contracts/package*.json ./
-COPY --from=builder /app/shared-contracts/dist ./dist/
+WORKDIR /app
+
+# Copy built shared contracts
+COPY --from=builder /build/frameforge-shared-contracts/package*.json ./frameforge-shared-contracts/
+COPY --from=builder /build/frameforge-shared-contracts/dist ./frameforge-shared-contracts/dist/
 
 # Set up notification-service directory
-WORKDIR /app/notification-service
+WORKDIR /app/frameforge-notification-service
 COPY frameforge-notification-service/package*.json ./
 RUN npm ci --only=production && \
     npm cache clean --force
 
-COPY --from=builder /app/notification-service/dist ./dist
+COPY --from=builder /build/frameforge-notification-service/dist ./dist
 
 RUN addgroup -g 1001 -S nodejs && \
     adduser -S nodejs -u 1001
