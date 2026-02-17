@@ -9,13 +9,13 @@ COPY frameforge-shared-contracts/tsconfig.json ./frameforge-shared-contracts/
 COPY frameforge-shared-contracts/src ./frameforge-shared-contracts/src/
 
 WORKDIR /build/frameforge-shared-contracts
-RUN npm ci && npm run build
+RUN npm install && npm run build
 
 # Copy notification-service files
 WORKDIR /build/frameforge-notification-service
 COPY frameforge-notification-service/package*.json ./
 COPY frameforge-notification-service/tsconfig.json ./
-RUN npm ci
+RUN npm install
 
 COPY frameforge-notification-service/src ./src/
 RUN npm run build
@@ -34,7 +34,7 @@ COPY --from=builder /build/frameforge-shared-contracts/dist ./frameforge-shared-
 # Set up notification-service directory
 WORKDIR /app/frameforge-notification-service
 COPY frameforge-notification-service/package*.json ./
-RUN npm ci --only=production && \
+RUN npm install --only=production && \
     npm cache clean --force
 
 COPY --from=builder /build/frameforge-notification-service/dist ./dist
