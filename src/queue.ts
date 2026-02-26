@@ -1,6 +1,6 @@
 import amqp from 'amqplib';
 import { sendNotification } from './notifier';
-import { setupMetrics, incrementSent, incrementFailed } from './metrics';
+import { incrementSent, incrementFailed } from './metrics';
 
 let channel: any;
 let connection: any;

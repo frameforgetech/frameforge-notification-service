@@ -2,7 +2,7 @@ import nodemailer from 'nodemailer';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { AppDataSource } from './database';
-import { NotificationLog, NotificationType, DeliveryStatus, User, VideoJob } from '@frameforgetech/shared-contracts';
+import { NotificationLog, NotificationType, DeliveryStatus, User } from '@frameforgetech/shared-contracts';
 import { recordNotificationDuration, incrementFailed, incrementRetries } from './metrics';
 
 interface VideoEvent {
@@ -86,7 +86,6 @@ const transporter = nodemailer.createTransport({
 
 const FROM_EMAIL = process.env.FROM_EMAIL || 'noreply@frameforge.com';
 const FROM_NAME = process.env.FROM_NAME || 'FrameForge';
-const MAX_RETRIES = parseInt(process.env.MAX_RETRIES || '3');
 
 export async function sendNotification(event: VideoEvent): Promise<void> {
   const startTime = Date.now();
@@ -112,7 +111,7 @@ export async function sendNotification(event: VideoEvent): Promise<void> {
       retryCount: 0,
     });
     
-    let savedNotification = await notificationRepo.save(notification);
+    const savedNotification = await notificationRepo.save(notification);
     
     try {
       // Send email based on event type
