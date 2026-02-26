@@ -1,9 +1,9 @@
 import amqp from 'amqplib';
 import { sendNotification } from './notifier';
-import { setupMetrics, incrementSent, incrementFailed } from './metrics';
+import { incrementSent, incrementFailed } from './metrics';
 
-let channel: amqp.Channel;
-let connection: amqp.Connection;
+let channel: any;
+let connection: any;
 
 const EVENTS_QUEUE = 'video.events';
 
@@ -32,7 +32,7 @@ export async function initializeRabbitMQ(): Promise<void> {
     console.log(`RabbitMQ connected. Listening to queue: ${EVENTS_QUEUE}`);
 
     // Start consuming messages
-    await channel.consume(EVENTS_QUEUE, async (msg) => {
+    await channel.consume(EVENTS_QUEUE, async (msg: amqp.ConsumeMessage | null) => {
       if (!msg) return;
 
       try {
@@ -49,7 +49,7 @@ export async function initializeRabbitMQ(): Promise<void> {
         console.error('Error processing event:', error);
         
         // Reject and requeue (up to 3 times)
-        const retryCount = (msg.properties.headers['x-retry-count'] || 0) + 1;
+        const retryCount = ((msg.properties.headers && msg.properties.headers['x-retry-count']) || 0) + 1;
         
         if (retryCount < 3) {
           // Requeue with retry count and delay
@@ -76,7 +76,7 @@ export async function initializeRabbitMQ(): Promise<void> {
     });
 
     // Handle connection errors
-    connection.on('error', (err) => {
+    connection.on('error', (err: Error) => {
       console.error('RabbitMQ connection error:', err);
     });
 
