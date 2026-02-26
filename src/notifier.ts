@@ -1,6 +1,8 @@
 import nodemailer from 'nodemailer';
+import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { AppDataSource } from './database';
-import { NotificationLog, User, VideoJob } from '@frameforge/shared-contracts';
+import { NotificationLog, NotificationType, DeliveryStatus, User, VideoJob } from '@frameforgetech/shared-contracts';
 import { recordNotificationDuration, incrementFailed, incrementRetries } from './metrics';
 
 interface VideoEvent {
@@ -14,8 +16,62 @@ interface VideoEvent {
   timestamp: string;
 }
 
+// Configure AWS S3 Client
+// Only set explicit credentials if provided (for local development)
+// Otherwise, SDK will automatically use IAM role from service account (IRSA)
+const s3ClientConfig: any = {
+  region: process.env.AWS_REGION || 'us-east-1',
+};
+
+if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+  s3ClientConfig.credentials = {
+    accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+    secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+  };
+}
+
+const s3Client = new S3Client(s3ClientConfig);
+
+// Generate presigned URL for S3 object
+async function generatePresignedUrl(s3Url: string): Promise<string> {
+  try {
+    // Parse S3 URL to extract bucket and key
+    // Format: https://bucket.s3.region.amazonaws.com/key or s3://bucket/key
+    let bucket: string;
+    let key: string;
+
+    if (s3Url.startsWith('s3://')) {
+      const urlParts = s3Url.substring(5).split('/');
+      bucket = urlParts[0];
+      key = urlParts.slice(1).join('/');
+    } else if (s3Url.includes('.s3.')) {
+      const url = new URL(s3Url);
+      bucket = url.hostname.split('.')[0];
+      key = url.pathname.substring(1); // Remove leading /
+    } else {
+      console.warn('Invalid S3 URL format, returning original URL:', s3Url);
+      return s3Url;
+    }
+
+    // Generate presigned URL (valid for 7 days)
+    const command = new GetObjectCommand({
+      Bucket: bucket,
+      Key: key,
+    });
+
+    const presignedUrl = await getSignedUrl(s3Client, command, {
+      expiresIn: 604800, // 7 days in seconds
+    });
+
+    return presignedUrl;
+  } catch (error) {
+    console.error('Error generating presigned URL:', error);
+    return s3Url; // Return original URL as fallback
+  }
+}
+
 // Configure SMTP transport
-const transporter = nodemailer.createTransporter({
+const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST || 'localhost',
   port: parseInt(process.env.SMTP_PORT || '1025'),
   secure: process.env.SMTP_SECURE === 'true',
@@ -49,11 +105,10 @@ export async function sendNotification(event: VideoEvent): Promise<void> {
     // Create notification log entry
     const notificationRepo = AppDataSource.getRepository(NotificationLog);
     const notification = notificationRepo.create({
-      userId: event.userId,
       jobId: event.jobId,
-      type: 'email',
-      recipient: user.email,
-      status: 'pending',
+      notificationType: event.type === 'video.processing.completed' ? NotificationType.SUCCESS : NotificationType.FAILURE,
+      recipientEmail: user.email,
+      deliveryStatus: DeliveryStatus.PENDING,
       retryCount: 0,
     });
     
@@ -61,16 +116,14 @@ export async function sendNotification(event: VideoEvent): Promise<void> {
     
     try {
       // Send email based on event type
-if (event.type === 'video.processing.completed') {
+      if (event.type === 'video.processing.completed') {
         await sendSuccessEmail(user.email, event);
-        savedNotification.subject = `Video Processing Complete - ${event.filename}`;
       } else {
         await sendFailureEmail(user.email, event);
-        savedNotification.subject = `Video Processing Failed - ${event.filename}`;
       }
       
       // Update notification status
-      savedNotification.status = 'sent';
+      savedNotification.deliveryStatus = DeliveryStatus.SENT;
       savedNotification.sentAt = new Date();
       await notificationRepo.save(savedNotification);
       
@@ -81,7 +134,7 @@ if (event.type === 'video.processing.completed') {
       
     } catch (error) {
       // Update notification with error
-      savedNotification.status = 'failed';
+      savedNotification.deliveryStatus = DeliveryStatus.FAILED;
       savedNotification.errorMessage = error instanceof Error ? error.message : 'Unknown error';
       savedNotification.retryCount = retryCount + 1;
       await notificationRepo.save(savedNotification);
@@ -100,6 +153,9 @@ if (event.type === 'video.processing.completed') {
 
 async function sendSuccessEmail(toEmail: string, event: VideoEvent): Promise<void> {
   const subject = `✅ Video Processing Complete - ${event.filename}`;
+  
+  // Generate presigned URL for download (valid for 7 days)
+  const downloadUrl = event.resultUrl ? await generatePresignedUrl(event.resultUrl) : '';
   
   const html = `
     <!DOCTYPE html>
@@ -146,11 +202,12 @@ async function sendSuccessEmail(toEmail: string, event: VideoEvent): Promise<voi
           </div>
           
           <p style="text-align: center;">
-            <a href="${event.resultUrl}" class="download-button">Download Results (ZIP)</a>
+            <a href="${downloadUrl}" class="download-button">Download Results (ZIP)</a>
           </p>
           
           <p style="color: #666; font-size: 14px;">
             The ZIP file contains all extracted frames from your video along with a manifest.json file.
+            <strong>This download link is valid for 7 days.</strong>
           </p>
         </div>
         
@@ -174,9 +231,10 @@ Details:
 - Job ID: ${event.jobId}
 - Completed At: ${new Date(event.timestamp).toLocaleString()}
 
-Download your results: ${event.resultUrl}
+Download your results: ${downloadUrl}
 
 The ZIP file contains all extracted frames from your video along with a manifest.json file.
+This download link is valid for 7 days.
 
 ---
 This is an automated message from FrameForge Video Processing Service
